@@ -337,6 +337,7 @@ import { initializeApp } from 'https://www.gstatic.com/firebasejs/10.12.0/fireba
 import { getFirestore, doc, getDoc, setDoc, collection, getDocs, addDoc, deleteDoc, query, orderBy, limit } from 'https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js';
 
 const firebaseConfig = {
+  apiKey: "AIzaSyColVS_xY7eGEl8moIRKIWvZFdvl4Xa7us",
   authDomain: "lmnto-invoices.firebaseapp.com",
   projectId: "lmnto-invoices",
   storageBucket: "lmnto-invoices.firebasestorage.app",
@@ -413,6 +414,13 @@ async function init(){
     const iSnap = await getDocs(query(collection(db,'invoices'),orderBy('createdAt','desc')));
     invoices=[];
     iSnap.forEach(d=>invoices.push({id:d.id,...d.data()}));
+
+    // Self-heal: next number must be above every final invoice already issued
+    const maxFinal=invoices.filter(i=>i.status!=='draft').reduce((m,i)=>Math.max(m,parseInt(String(i.number||'').replace(/\D/g,''))||0),0);
+    if(maxFinal>=(settings.nextNum||0)){
+      settings.nextNum=maxFinal+1;
+      await setDoc(doc(db,'config','settings'),settings);
+    }
 
     renderDashboard();
     renderClients();
@@ -601,6 +609,8 @@ window.saveInvoice = async function(isDraft=false){
   const data={number,date,clientId,clientName:client?.name||'',clientAddress:client?.address||'',lineItems:[...lineItems],total,status:isDraft?'draft':'final',createdAt:Date.now()};
 
   try{
+    const prev=currentInvId?invoices.find(x=>x.id===currentInvId):null;
+    const wasFinal=prev&&prev.status!=='draft';
     if(currentInvId){
       await setDoc(doc(db,'invoices',currentInvId),data);
       const idx=invoices.findIndex(x=>x.id===currentInvId);
@@ -609,11 +619,12 @@ window.saveInvoice = async function(isDraft=false){
       const ref=await addDoc(collection(db,'invoices'),data);
       invoices.unshift({id:ref.id,...data});
       currentInvId=ref.id;
-      // Only increment number for final invoices
-      if(!isDraft){
-        settings.nextNum=(settings.nextNum||32)+1;
-        await setDoc(doc(db,'config','settings'),settings);
-      }
+    }
+    // Consume the number whenever an invoice becomes final (new or draft -> final)
+    if(!isDraft && !wasFinal){
+      const n=parseInt(String(number).replace(/\D/g,''))||0;
+      settings.nextNum=Math.max((settings.nextNum||32),n+1);
+      await setDoc(doc(db,'config','settings'),settings);
     }
     hideLoad();
     showAlert('inv-alert', isDraft ? 'Borrador guardado.' : 'Factura guardada correctamente.','ok');
